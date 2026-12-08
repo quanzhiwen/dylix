@@ -298,6 +298,10 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
 @property NSMutableArray *renderMeasurements;
 
 @property BOOL running;
+@property BOOL inFlight;
+@property NSTimer *replyWatchdog;
+@property NSTimeInterval replyWatchdogDeadline;
+@property NSDictionary *pendingCheckpoint;
 @property BOOL loading;
 @property BOOL followBottom;
 @property BOOL allowBuild;
