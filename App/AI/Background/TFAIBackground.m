@@ -6,6 +6,7 @@
 #else
 static void TFAILiveUpdate(NSString *s,NSUInteger c,NSUInteger n){}
 static void TFAILiveEnd(BOOL success){}
+static BOOL TFAILiveActivityAvailable(void){return NO;}
 static BOOL TestAudioEnabled=NO,TestAudioPlaying=NO,TestAudioStartOK=YES;
 static BOOL TFAIAudioBackgroundEnabled(void){return TestAudioEnabled;}
 static BOOL TFAIAudioBackgroundStart(void){return TestAudioPlaying=TestAudioEnabled&&TestAudioStartOK;}

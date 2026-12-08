@@ -19,6 +19,15 @@ public final class TFTaskLiveActivity: NSObject {
     private static var desired: TFTaskAttributes.ContentState?
     private static var generation: Int = 0
     @objc public private(set) static var status: String = "尚未启动实时活动"
+    @objc public static func isAvailable() -> Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+    // Widget extensions are not started on demand, so the host process owns
+    // stale-activity cleanup and skips it below iOS 16.2 where the API is inert.
+    @objc public static func discardStale() {
+        guard #available(iOS 16.2, *) else { return }
+        for activity in Activity<TFTaskAttributes>.activities {
+            activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
     @objc public static func update(_ stage: String, count: Int, steps: Int) {
         let state = TFTaskAttributes.ContentState(stage: String(stage.prefix(56)), count: count, steps: steps, finished: false)
         desired = state

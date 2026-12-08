@@ -303,7 +303,7 @@ if profile_rights:
     activity_rights.write_bytes(plistlib.dumps(profile_rights[2]))
     main_sign_flags=['--entitlements',str(main_rights)]
     activity_flags=['--profile',str(args.activity_profile),'--entitlements',str(activity_rights)]
-subprocess.run(['python3',str(ROOT / 'scripts/build_live_activity.py'),'--app',str(app),'--build',info['CFBundleVersion'],'--identity',args.identity,'--bundle-id',args.bundle_id + '.activity']+activity_flags+(['--simulator'] if args.simulator else []),check=True)
+subprocess.run(['python3',str(ROOT / 'scripts/build_live_activity.py'),'--app',str(app),'--build',info['CFBundleVersion'],'--identity',args.identity,'--bundle-id',args.bundle_id + '.activity','--mode','auto']+activity_flags+(['--simulator'] if args.simulator else []),check=True)
 subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
 if not args.simulator:
     package_kind = 'signed' if profile_rights else 'unsigned'
