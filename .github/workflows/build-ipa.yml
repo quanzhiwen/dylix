@@ -33,12 +33,23 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install cmake meson ninja pkg-config zlib llvm
+          brew install cmake meson ninja pkg-config zlib llvm lld
           echo "Installing Rust Apple targets..."
           rustup target add aarch64-apple-ios
           cargo --version
-          echo "Linking guest ELF linker..."
-          LLD=$(brew --prefix llvm)/bin/ld.lld
+          echo "Resolving guest ELF linker..."
+          LLD=""
+          for candidate in \
+            "$(brew --prefix lld)/bin/ld.lld" \
+            "$(brew --prefix llvm)/bin/ld.lld" \
+            "$(xcrun --find ld.lld 2>/dev/null)"; do
+            if [ -x "$candidate" ]; then LLD="$candidate"; break; fi
+          done
+          if [ -z "$LLD" ]; then
+            echo "ld.lld not found"
+            ls -la "$(brew --prefix llvm)/bin" | grep -i lld || true
+            exit 1
+          fi
           "$LLD" --version
           echo "DYLIX_LLD=$LLD" >> "$GITHUB_ENV"
           echo "TMC_CMAKE=$(command -v cmake)" >> "$GITHUB_ENV"
