@@ -23,10 +23,23 @@ parser.add_argument('--share-profile', type=pathlib.Path, help='Provisioning pro
 parser.add_argument('--activity-profile', type=pathlib.Path, help='Provisioning profile for the Live Activity Extension')
 parser.add_argument('--bundle-id', default='com.xuegao.theosmobilecompiler')
 parser.add_argument('--build-number', help='Override CFBundleVersion for automated packaging (e.g. CI commits)')
+parser.add_argument('--version', help='Override CFBundleShortVersionString, e.g. 1.1.5')
+parser.add_argument('--prerelease', action='store_true', help='Pre-release build: --version is used verbatim without the carry-rolled build segment')
+parser.add_argument('--release-notes', type=pathlib.Path, help='Prebuilt changelog for release MAJOR.MINOR')
 args = parser.parse_args()
 build_number = args.build_number or '284'
 if not build_number.isdigit() or len(build_number) > 10:
     parser.error('--build-number 必须是 1-10 位数字')
+strip_build_suffix = bool(args.prerelease)
+version = args.version or ('1.1.4' if strip_build_suffix else '1.1.4.%s' % build_number.lstrip('0'))
+if strip_build_suffix and not args.version:
+    parser.error('--prerelease 需要同时指定 --version')
+parts = version.split('.')
+if len(parts) not in (3, 4) or not all(p.isdigit() for p in parts) or any(len(p) > 8 for p in parts) or any(p != '0' and p.startswith('0') for p in parts):
+    parser.error('--version 必须是段位回退后的 X.Y.Z 或 X.Y.Z.W，每段不超过 8 位数字且不能有前导零')
+if args.prerelease and strip_build_suffix and len(parts) != 3:
+    parser.error('预发布版本必须使用 X.Y.Z（不带打包轮次）')
+
 profile_rights = None
 if not args.simulator and args.identity != '-':
     if not all([args.profile, args.share_profile, args.activity_profile]):
@@ -146,7 +159,7 @@ info = {
     'CFBundleExecutable': 'TheosMobileCompiler', 'CFBundleIdentifier': args.bundle_id,
     'CFBundleName': 'Dylix', 'CFBundleDisplayName': 'Dylix',
     'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
-    'NSCameraUsageDescription': '拍摄照片作为您选择发送给模型的参考附件。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '1.1.4', 'CFBundleVersion': build_number, 'DylixEdition': 'opensource',
+    'NSCameraUsageDescription': '拍摄照片作为您选择发送给模型的参考附件。', 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': version, 'CFBundleVersion': build_number, 'DylixEdition': 'opensource',
     'CFBundleDocumentTypes': [{'CFBundleTypeName':'Dylix Files','CFBundleTypeRole':'Editor','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','public.archive','public.source-code']}],
     'CFBundleURLTypes': [{'CFBundleURLName':'Dylix Incoming','CFBundleURLSchemes':['dylix', 'tweakforge']}],
     'BGTaskSchedulerPermittedIdentifiers': ['com.xuegao.theosmobilecompiler.ai.processing'],
@@ -272,7 +285,7 @@ share.mkdir(parents=True, exist_ok=True)
 share_info = {
  'CFBundleExecutable':'TweakForgeShare','CFBundleIdentifier':args.bundle_id + '.share',
  'CFBundleName':'TweakForgeShare','CFBundleDisplayName':'Dylix','CFBundlePackageType':'XPC!',
- 'CFBundleShortVersionString':'1.1.4','CFBundleVersion':info['CFBundleVersion'],
+ 'CFBundleShortVersionString':version,'CFBundleVersion':info['CFBundleVersion'],
  'MinimumOSVersion':'15.0','UIDeviceFamily':[1,2],
  'CFBundleSupportedPlatforms':info['CFBundleSupportedPlatforms'],
  'DTSDKName':info['DTSDKName'],'DTPlatformVersion':info['DTPlatformVersion'],
@@ -303,7 +316,7 @@ if profile_rights:
     activity_rights.write_bytes(plistlib.dumps(profile_rights[2]))
     main_sign_flags=['--entitlements',str(main_rights)]
     activity_flags=['--profile',str(args.activity_profile),'--entitlements',str(activity_rights)]
-subprocess.run(['python3',str(ROOT / 'scripts/build_live_activity.py'),'--app',str(app),'--build',info['CFBundleVersion'],'--identity',args.identity,'--bundle-id',args.bundle_id + '.activity','--mode','auto']+activity_flags+(['--simulator'] if args.simulator else []),check=True)
+subprocess.run(['python3',str(ROOT / 'scripts/build_live_activity.py'),'--app',str(app),'--build',info['CFBundleVersion'],'--version',version,'--identity',args.identity,'--bundle-id',args.bundle_id + '.activity','--mode','auto']+activity_flags+(['--simulator'] if args.simulator else []),check=True)
 subprocess.run(['codesign','--force','--sign',args.identity,*main_sign_flags,str(app)],check=True)
 if not args.simulator:
     package_kind = 'signed' if profile_rights else 'unsigned'

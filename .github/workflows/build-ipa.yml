@@ -57,18 +57,37 @@ jobs:
       - name: Restore pinned toolchain frameworks
         run: python3 scripts/fetch_toolchain.py
 
-      - name: Resolve build number
+      - name: Resolve version number
         id: meta
         run: |
-          VERSION=$(python3 -c "import re,pathlib;m=re.search(r\"'CFBundleShortVersionString': '([0-9.]+)'\",pathlib.Path('scripts/build.py').read_text());print(m.group(1))")
+          N=$((10 + GITHUB_RUN_NUMBER))
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            # Each build carries the pack number as the fourth segment; the tenth
+            # pack carries into the third segment and starts the cycle over.
+            CARRIES=$(( (N - 1) / 10 ))
+            PACK=$(( (N - 1) % 10 + 1 ))
+            # scripts/build.py holds the patch that already absorbed past carries.
+            IFS=. read -r MAJOR MINOR PATCH <<< "1.1.4"
+            PATCH=$((PATCH + CARRIES))
+            VERSION="$MAJOR.$MINOR.$PATCH.$PACK"
+            PRERELEASE=false
+          else
+            VERSION="1.1.4-rc$N"
+            PRERELEASE=true
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "build=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "Dylix $VERSION (build $((1000 + GITHUB_RUN_NUMBER)))"
 
       - name: Build unsigned device IPA
         run: |
+          EXTRA="--version ${{ steps.meta.outputs.version }}"
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then EXTRA="$EXTRA --prerelease"; fi
           TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault python3 scripts/build.py \
             --sdk-root LocalSDKs/iPhoneOS26.0.sdk \
-            --build-number "${{ steps.meta.outputs.build }}"
+            --build-number "${{ steps.meta.outputs.build }}" \
+            $EXTRA
 
       - name: Package artifacts
         id: package
@@ -95,13 +114,91 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           BUILD: ${{ steps.meta.outputs.build }}
           IPA: ${{ steps.package.outputs.ipa }}
           DIGEST: ${{ steps.package.outputs.digest }}
         run: |
           TAG="build-$BUILD"
+          FLAGS=""
+          if [ "$PRERELEASE" = "true" ]; then FLAGS="--prerelease --latest=false"; fi
+          # shellcheck disable=SC2086
           gh release create "$TAG" "$IPA" "$DIGEST" \
-            --target "$GITHUB_SHA" \
+            --target "$GITHUB_SHA" $FLAGS \
             --title "Dylix $VERSION ($BUILD, unsigned)" \
             --notes "由 Actions 自动打包的未签名 IPA：$(shasum -a 256 "$IPA" | cut -d' ' -f1)。安装前需自行签名（主 App、Share Extension、Live Activity 扩展及内嵌 framework 必须分别处理）。" \
             || gh release upload "$TAG" "$IPA" "$DIGEST" --clobber
+
+      - name: Promote version on tenth pack
+        if: github.ref == 'refs/heads/main' && steps.meta.outputs.prerelease == 'false'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          IPA: ${{ steps.package.outputs.ipa }}
+          DIGEST: ${{ steps.package.outputs.digest }}
+        run: |
+          # 1.1.5.10 carries into 1.1.6: only a completed rollover becomes the next
+          # stable version; the first nine packs stay pre-releases.
+          IFS=. read -r MAJOR MINOR PATCH PACK <<< "$VERSION"
+          if [ "$PACK" != "10" ]; then
+            echo "Pack $PACK of $MAJOR.$MINOR.$PATCH, no promotion."
+            exit 0
+          fi
+          NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+          sed -i.bak "s/'CFBundleShortVersionString': '1\.1\.4'/'CFBundleShortVersionString': '$NEXT'/" scripts/build.py
+          sed -i.bak "s/'1\.1\.4\.%s'/'$NEXT.%s'/" scripts/build.py
+          rm -f scripts/build.py.bak
+          python3 - "$NEXT" <<'PY'
+          import pathlib, sys
+          next_version = sys.argv[1]
+          path = pathlib.Path('scripts/build.py')
+          text = path.read_text()
+          assert "'CFBundleShortVersionString': '%s'" % next_version in text, 'version literal not updated'
+          assert "'%s.%%s'" % next_version in text, 'carry default not updated'
+          path.write_text(text)
+          release = pathlib.Path('docs/RELEASE_%s.md' % next_version)
+          if not release.exists():
+              release.write_text('# Dylix %s\n\n由第 %s 轮打包自动晋升；详细内容见 CHANGELOG.md。\n' % (next_version, next_version))
+          readme = pathlib.Path('README.md')
+          if readme.exists():
+              import re
+              text = readme.read_text()
+              text = re.sub(r'(RELEASE_)?1\.1\.4( 更新内容)?', lambda m: (m.group(1) or '') + next_version + (m.group(2) or ''), text)
+              readme.write_text(text)
+          PY
+          gh release edit "build-${{ steps.meta.outputs.build }}" --prerelease=false --latest=true
+          gh release create "v$NEXT" "$IPA" "$DIGEST" \
+            --target "$GITHUB_SHA" \
+            --title "Dylix $NEXT (stable, unsigned)" \
+            --notes "第 $VERSION 轮打包满十进一晋升为稳定的 $NEXT；与 build-${{ steps.meta.outputs.build }} 为同一产物，sha256 见附件。"
+
+      - name: End release (CHANGELOG and promoted version)
+        if: github.ref == 'refs/heads/main' && steps.meta.outputs.prerelease == 'false'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          IFS=. read -r MAJOR MINOR PATCH PACK <<< "$VERSION"
+          if [ "$PACK" != "10" ]; then exit 0; fi
+          NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
+          python3 - "$NEXT" <<'PY'
+          import pathlib, sys
+          next_version = sys.argv[1]
+          notes = pathlib.Path('docs/RELEASE_%s.md' % next_version)
+          body = notes.read_text().splitlines()[1:] if notes.exists() else []
+          body = [line[2:] if line.startswith('# ') else line for line in body]
+          summary = '\n'.join(body).strip() or '由第 %s 轮打包自动晋升，详见 docs 中的各轮释放记录。' % next_version
+          entry = '## %s\n\n1. 满十进一：第 10 轮打包自动晋升为稳定版。\n2. %s\n\n' % (next_version, summary.replace('\n', '\n   '))
+          log = pathlib.Path('CHANGELOG.md')
+          text = log.read_text() if log.exists() else ''
+          if ('## %s' % next_version) not in text:
+              log.write_text(entry + text)
+          PY
+
+      - name: Commit promoted version
+        if: github.ref == 'refs/heads/main' && steps.meta.outputs.prerelease == 'false'
+        run: |
+          git diff --quiet scripts/build.py README.md docs 2>/dev/null && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/build.py README.md docs
+          git commit -m "Bump version to the rollover target of ${{ steps.meta.outputs.version }}"
+          git push
