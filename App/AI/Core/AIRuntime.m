@@ -97,6 +97,7 @@ static NSUInteger PendingContextPrefix(NSString *text){NSUInteger pending=0;for(
 @property BOOL loopWarningSent,backgroundInterrupted,enteredBackground;
 @property dispatch_source_t replyWatchdog;
 @property NSTimeInterval lastProgressAt;
+@property BOOL approvalPending;
 
 @property NSUInteger developerPromptIndex;
 @property NSDictionary *promptEnvironment;
@@ -117,7 +118,7 @@ static NSUInteger PendingContextPrefix(NSString *text){NSUInteger pending=0;for(
 - (instancetype)init { if((self=[super init])){_completedCalls=[NSMutableSet new];[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(background) name:UIApplicationDidEnterBackgroundNotification object:nil];}return self; }
 - (void)dealloc { [[TFAIUsageStore shared] finish:_usageRequestID status:@"interrupted"];[self stopReplyWatchdog];[[NSNotificationCenter defaultCenter] removeObserver:self];[_transport cancel];[_toolbox cancel];[_webTools cancel];[_readOnlyBrowser cancel];[_classDumpProgress cancel]; }
 - (void)checkpoint:(BOOL)durable {if(!self.checkpointRunID.length||!self.event)return;NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(!durable&&now-self.checkpointTime<2)return;self.checkpointTime=now;NSMutableArray *transcript=[[self publicMessages] mutableCopy];if(self.response.length)[transcript addObject:@{@"role":@"assistant",@"content":[self.response copy],@"messageID":self.responseMessageID?:NSUUID.UUID.UUIDString,@"timestamp":self.responseTimestamp?:@(NSDate.date.timeIntervalSince1970)}];[transcript addObjectsFromArray:self.queuedUsers?:@[]];NSDictionary *checkpoint=@{@"schema":@1,@"runID":self.checkpointRunID,@"sequence":@(++self.checkpointSequence),@"savedAt":@(NSDate.date.timeIntervalSince1970),@"active":@(self.running),@"state":self.running?@"running":(self.checkpointState?:@"interrupted"),@"messages":transcript,@"pendingTools":self.activeToolRecords.allValues?:@[],@"rounds":@(self.rounds),@"receivedBytes":@(self.receivedBytes),@"agentDiagnostics":[self diagnostics],@"recoveryMode":@"readOnlyReview"};self.event(@{@"type":@"checkpoint",@"checkpoint":checkpoint,@"durable":@(durable)});}
-- (void)emit:(NSDictionary *)event {NSString *type=event[@"type"];if([type isEqual:@"tool_started"]&&event[@"id"]){if(!self.activeToolRecords)self.activeToolRecords=[NSMutableDictionary new];self.activeToolRecords[event[@"id"]]=@{@"id":event[@"id"],@"name":event[@"name"]?:@"tool",@"state":@"outcomeUnknown"};}else if([type isEqual:@"tool_result"]&&event[@"id"]){[self.activeToolRecords removeObjectForKey:event[@"id"]];[self guardReply:type];}TFAIBackgroundUpdate(self.backgroundToken,event);if(self.event)self.event(event);if(self.running){BOOL boundary=[@[@"assistant_start",@"tool_started",@"tool_result",@"waiting_approval"] containsObject:type];if(boundary||[@[@"text",@"analysis_summary",@"tool_progress"] containsObject:type])[self checkpoint:boundary];}}
+- (void)emit:(NSDictionary *)event {NSString *type=event[@"type"];if([type isEqual:@"waiting_approval"])self.approvalPending=YES;else if([type isEqual:@"tool_started"]||[type isEqual:@"tool_result"]||[type isEqual:@"done"]||[type isEqual:@"error"])self.approvalPending=NO;if([type isEqual:@"tool_started"]&&event[@"id"]){if(!self.activeToolRecords)self.activeToolRecords=[NSMutableDictionary new];self.activeToolRecords[event[@"id"]]=@{@"id":event[@"id"],@"name":event[@"name"]?:@"tool",@"state":@"outcomeUnknown"};}else if([type isEqual:@"tool_result"]&&event[@"id"]){[self.activeToolRecords removeObjectForKey:event[@"id"]];[self guardReply:type];}TFAIBackgroundUpdate(self.backgroundToken,event);if(self.event)self.event(event);if(self.running){BOOL boundary=[@[@"assistant_start",@"tool_started",@"tool_result",@"waiting_approval"] containsObject:type];if(boundary||[@[@"text",@"analysis_summary",@"tool_progress"] containsObject:type])[self checkpoint:boundary];}}
 - (NSArray *)publicMessages {NSMutableArray *a=[NSMutableArray arrayWithArray:self.compactedHistoryPrefix?:@[]];for(NSDictionary *m in self.messages)if(![m[@"role"] isEqual:@"system"])[a addObject:m];return a;}
 - (void)revokePermission:(NSString *)reason {
  BOOL hadGrant=self.buildAllowed||self.policy!=nil;self.pendingWorkspacePreset=nil;self.approvedUploadTarget=nil;self.buildAllowed=NO;[self.policy revoke];self.policy=nil;
@@ -132,7 +133,7 @@ static NSUInteger PendingContextPrefix(NSString *text){NSUInteger pending=0;for(
  self.replyWatchdog=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());dispatch_source_set_timer(self.replyWatchdog,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),30*NSEC_PER_SEC,5*NSEC_PER_SEC);
  dispatch_source_set_event_handler(self.replyWatchdog,^{TFProjectAIRuntime *r=weak;if(!r){return;}if(!r.running){[r stopReplyWatchdog];return;}
   // A visible approval sheet legitimately pauses the run until the user answers.
-  if(!r.approvalController&&NSProcessInfo.processInfo.systemUptime-r.lastProgressAt>240)[r fail:@"任务长时间没有进展，已自动停止以避免卡住；已完成的修改与收到的内容均已保留，可继续提问。"];
+  if(!r.approvalPending&&NSProcessInfo.processInfo.systemUptime-r.lastProgressAt>240)[r fail:@"任务长时间没有进展，已自动停止以避免卡住；已完成的修改与收到的内容均已保留，可继续提问。"];
   else if(!r.enteredBackground&&UIApplication.sharedApplication.applicationState==UIApplicationStateActive&&NSProcessInfo.processInfo.systemUptime-r.lastProgressAt>10)[r touchProgress];});
  dispatch_resume(self.replyWatchdog);}
 - (void)finish:(NSString *)state message:(NSString *)message {
@@ -604,14 +605,13 @@ if([context[@"binaryIDs"] count])[schemas addObjectsFromArray:TFAIBinarySchemas(
  if([tool isEqual:@"read_context"]){NSString *ref=call[@"arguments"][@"ref"];NSString *target=@"unknown";for(NSDictionary *m in self.messages)for(NSDictionary *c in m[@"tool_calls"])if([ref isEqual:[@"result:" stringByAppendingString:c[@"id"]?:@""]])target=c[@"name"]?:@"unknown";NSMutableDictionary *targets=[self.agentDiagnostics[@"historyTargetTools"] mutableCopy]?:[NSMutableDictionary new];targets[target]=@([targets[target] unsignedIntegerValue]+1);self.agentDiagnostics[@"historyTargetTools"]=targets;}
  if([value[@"already_visible"] boolValue]){self.recoveryNeeded=YES;self.agentDiagnostics[@"visibleReuses"]=@([self.agentDiagnostics[@"visibleReuses"] unsignedIntegerValue]+1);}
  [self observeCall:call value:value count:YES];
- if(RunProgressApplied(call,value)&&self.recoveryAttempted){self.recoveryRecoveredCount++;self.recoveryAttempted=NO;}
+ if(self.stagnantCalls>=12&&self.guardCalls>=4){[self finish:@"paused" message:@"最近多次工具调用在重复读取已有证据，已暂停以避免继续消耗额度。已有结果保留；请补充具体修正或处理审批阻碍，单纯“继续”不会清空重复记录。"];return;}
+  if(RunProgressApplied(call,value)&&self.recoveryAttempted){self.recoveryRecoveredCount++;self.recoveryAttempted=NO;}
  [self emit:@{@"type":@"agent_diagnostics",@"statistics":[self diagnostics]}];
  if(!error&&RunProgressMilestone(call,value)){
   NSMutableDictionary *e=[@{@"tool":call[@"name"],@"result_ref":[@"result:" stringByAppendingString:call[@"id"]],@"facts":RunProgressFacts(value)} mutableCopy];
   [self.progressEvidence addObject:e];if(self.progressEvidence.count>8)[self.progressEvidence removeObjectAtIndex:0];
  }
- if(self.stagnantCalls>=12&&self.guardCalls>=4){[self finish:@"paused" message:@"最近多次工具调用在重复读取已有证据，已暂停以避免继续消耗额度。已有结果保留；请补充具体修正或处理审批阻碍，单纯“继续”不会清空重复记录。"];return;}
- if(self.stagnantCalls>=6&&!self.loopWarningSent){self.loopWarningSent=YES;[self emit:@{@"type":@"status",@"message":@"检测到重复检查，正在要求 AI 使用已有证据收尾"}];}
  [self runCall:index+1];
 }
 - (void)undo:(TFAIResult)completion {if(!self.root.length){completion(nil,AIError(@"普通会话没有项目修改可撤回"));return;}if(self.running){completion(nil,AIError(@"请先停止当前任务再撤回。"));return;}if(!self.toolbox)self.toolbox=[[TFAIToolbox alloc] initWithRoot:self.root projectID:(self.workspaceToolID?:self.projectID) sessionID:self.sessionID?:@"undo"];[self.toolbox undo:completion];}
