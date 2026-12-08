@@ -84,10 +84,24 @@ jobs:
         run: |
           EXTRA="--version ${{ steps.meta.outputs.version }}"
           if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then EXTRA="$EXTRA --prerelease"; fi
+          set +e
           TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault python3 scripts/build.py \
             --sdk-root LocalSDKs/iPhoneOS26.0.sdk \
             --build-number "${{ steps.meta.outputs.build }}" \
-            $EXTRA
+            $EXTRA 2>&1 | tee "$RUNNER_TEMP/build.log"
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            # The failing clang/link line is thousands of characters long; surface
+            # the actual diagnostics in the run summary instead of the tail.
+            {
+              echo '## Build diagnostics'
+              echo '```'
+              grep -nE 'error:|fatal error:|undefined (symbol|reference)|ld: |  ".*" referenced from:|use of undeclared|warning: .*will not be code signed' "$RUNNER_TEMP/build.log" | head -n 80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            tail -n 5 "$RUNNER_TEMP/build.log"
+          fi
+          exit "$STATUS"
 
       - name: Package artifacts
         id: package
