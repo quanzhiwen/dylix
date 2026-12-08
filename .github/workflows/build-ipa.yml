@@ -1,0 +1,96 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify Apple toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          brew install cmake meson ninja pkg-config zlib llvm
+          echo "Installing Rust Apple targets..."
+          rustup target add aarch64-apple-ios
+          cargo --version
+          echo "Linking guest ELF linker..."
+          LLD=$(brew --prefix llvm)/bin/ld.lld
+          "$LLD" --version
+          echo "DYLIX_LLD=$LLD" >> "$GITHUB_ENV"
+          echo "TMC_CMAKE=$(command -v cmake)" >> "$GITHUB_ENV"
+
+      - name: Restore pinned toolchain frameworks
+        run: python3 scripts/fetch_toolchain.py
+
+      - name: Resolve build number
+        id: meta
+        run: |
+          VERSION=$(python3 -c "import re,pathlib;m=re.search(r\"'CFBundleShortVersionString': '([0-9.]+)'\",pathlib.Path('scripts/build.py').read_text());print(m.group(1))")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned device IPA
+        run: |
+          TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault python3 scripts/build.py \
+            --sdk-root LocalSDKs/iPhoneOS26.0.sdk \
+            --build-number "${{ steps.meta.outputs.build }}"
+
+      - name: Package artifacts
+        id: package
+        run: |
+          IPA=$(ls build/Dylix-*-unsigned.ipa | head -n 1)
+          test -n "$IPA"
+          NAME=$(basename "$IPA" .ipa)-${{ github.sha }}
+          cp "$IPA" "$NAME.ipa"
+          shasum -a 256 "$NAME.ipa" > "$NAME.ipa.sha256"
+          echo "ipa=$NAME.ipa" >> "$GITHUB_OUTPUT"
+          echo "digest=$NAME.ipa.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dylix-unsigned-ipa-${{ github.run_number }}
+          path: |
+            ${{ steps.package.outputs.ipa }}
+            ${{ steps.package.outputs.digest }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          IPA: ${{ steps.package.outputs.ipa }}
+          DIGEST: ${{ steps.package.outputs.digest }}
+        run: |
+          TAG="build-$BUILD"
+          gh release create "$TAG" "$IPA" "$DIGEST" \
+            --target "$GITHUB_SHA" \
+            --title "Dylix $VERSION ($BUILD, unsigned)" \
+            --notes "由 Actions 自动打包的未签名 IPA：$(shasum -a 256 "$IPA" | cut -d' ' -f1)。安装前需自行签名（主 App、Share Extension、Live Activity 扩展及内嵌 framework 必须分别处理）。" \
+            || gh release upload "$TAG" "$IPA" "$DIGEST" --clobber
