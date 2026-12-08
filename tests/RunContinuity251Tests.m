@@ -67,6 +67,13 @@ int BudgetFixtureMain(){@autoreleasepool{
  Check(pages.stagnantCalls>=6,@"duplicate evidence accumulated before a real edit");
  [pages recordCall:@{@"id":@"real-edit",@"name":@"apply_approved_patch",@"arguments":@{@"proposal_id":@"approved"}} result:@{@"status":@"applied",@"files":@[@"changed-file"],@"backupID":@"backup-real"} error:nil index:0];
  Check(pages.running&&pages.stagnantCalls==0,@"confirmed applied edit invalidates stale no-progress evidence");
+ // Malformed provider output (non-string field types) must be observed, not crash.
+ Replay251 *malformed=[Replay251 new];malformed.running=YES;malformed.messages=[NSMutableArray new];malformed.observations=[NSMutableDictionary new];malformed.observationOrder=[NSMutableArray new];malformed.outcomeObservations=[NSMutableDictionary new];malformed.outcomeOrder=[NSMutableArray new];malformed.readCoverage=[NSMutableDictionary new];malformed.readCoverageOrder=[NSMutableArray new];malformed.observationPaths=[NSMutableDictionary new];malformed.outcomePaths=[NSMutableDictionary new];malformed.progressEvidence=[NSMutableArray new];malformed.toolStarts=[NSMutableDictionary new];malformed.activeToolRecords=[NSMutableDictionary new];malformed.queuedUsers=[NSMutableArray new];
+ [malformed recordCall:@{@"id":@123,@"name":@7,@"arguments":@[@"path"]} result:@{@"path":@42,@"content":@7,@"start_line":@1,@"sha256":@8} error:nil index:0];
+ [malformed recordCall:@{@"id":@"m1",@"name":@"read_file",@"arguments":@{@"path":@"A.h",@"ref":@3}} result:@{@"path":@"A.h",@"content":@"line",@"start_line":@1,@"sha256":@9} error:nil index:0];
+ [malformed recordCall:@{@"id":@"m2",@"name":@"create_file",@"arguments":@{@"path":@"A.h"}} result:@{@"status":@"applied",@"files":@[@"A.h",@5]} error:nil index:0];
+ [malformed observeCall:@{@"id":@"m3",@"name":@"read_file",@"arguments":@{@"path":@"A.h"}} value:(id)@[@1,@2] count:YES];
+ Check(malformed.running&&malformed.observationOrder.count==2,@"malformed result field types are tolerated without crashing");
  NSDictionary *original=@{@"historical":@YES,@"text":@"original page"};NSDictionary *nested=@{@"historical":@YES,@"text":RunProgressJSON(original)};
  Check([RunProgressOutcome(@{@"name":@"read_context"},original) isEqual:RunProgressOutcome(@{@"name":@"read_context"},nested)],@"reading a readback does not create novel evidence");
  // Pagination churn: the same numbered source lines must not be counted as new.

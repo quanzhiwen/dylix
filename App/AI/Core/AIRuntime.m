@@ -497,12 +497,14 @@ if([context[@"binaryIDs"] count])[schemas addObjectsFromArray:TFAIBinarySchemas(
  if(!self.repeatWindow)self.repeatWindow=[NSMutableArray new];
  if(!self.outcomeObservations)self.outcomeObservations=[NSMutableDictionary new];
  if(!self.outcomeOrder)self.outcomeOrder=[NSMutableArray new];
+ if(![call isKindOfClass:NSDictionary.class]||!call[@"name"])return;
+ if(![value isKindOfClass:NSDictionary.class])value=@{};
  NSString *key=RunProgressCallKey(call),*digest=RunProgressOutcome(call,value);
- NSString *name=call[@"name"]?:@"";NSDictionary *args=call[@"arguments"]?:@{};
+ NSString *name=[call[@"name"] isKindOfClass:NSString.class]?call[@"name"]:@"";NSDictionary *args=RunProgressArguments(call[@"arguments"]);
  // Result-only matching is scoped to the same read target. Identical success
  // envelopes from unrelated writes or files must never be treated as a loop.
  BOOL read=[@[@"read_context",@"read_file",@"search_code",@"search_text",@"list_files",@"read_project_config",@"read_diagnostics",@"list_symbols",@"view_diff",@"read_attachment",@"classdump_headers"] containsObject:name];
- NSMutableDictionary *scope=[NSMutableDictionary new];for(NSString *field in @[@"path",@"id",@"job_id",@"action",@"operation",@"query",@"pattern"])if(args[field])scope[field]=args[field];
+ NSMutableDictionary *scope=[NSMutableDictionary new];for(NSString *field in @[@"path",@"id",@"job_id",@"action",@"operation",@"query",@"pattern"]){NSString *part=RunProgressString(args[field]);if(part)scope[field]=part;}
  NSString *outcomeKey=read?RunProgressDigest(@{@"name":name,@"scope":scope,@"digest":digest}):[key stringByAppendingString:digest];
  // Compare numbered source lines, not pagination envelopes. A changed page size
  // or overlapping range is not fresh evidence when >=90% of its lines are known.
@@ -513,17 +515,18 @@ if([context[@"binaryIDs"] count])[schemas addObjectsFromArray:TFAIBinarySchemas(
  BOOL covered=NO;
  NSDictionary *page=value;
  if([name isEqual:@"read_context"]&&![page[@"view"] isEqual:@"field"]){for(NSUInteger i=0;i<32&&[page isKindOfClass:NSDictionary.class]&&[page[@"historical"] boolValue]&&[page[@"text"] isKindOfClass:NSString.class];i++){id decoded=[NSJSONSerialization JSONObjectWithData:[page[@"text"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];if(![decoded isKindOfClass:NSDictionary.class])break;page=decoded;}}
- NSString *path=[page[@"path"] isKindOfClass:NSString.class]?page[@"path"]:args[@"path"];
+ NSString *path=[page[@"path"] isKindOfClass:NSString.class]?page[@"path"]:RunProgressString(args[@"path"]);
  NSString *text=[page[@"content"] isKindOfClass:NSString.class]?page[@"content"]:([page[@"text"] isKindOfClass:NSString.class]?page[@"text"]:nil);
  BOOL sourcePage=([name isEqual:@"read_file"]||([name isEqual:@"classdump_headers"]&&[args[@"action"] isEqual:@"read"])||[name isEqual:@"read_context"])&&[page[@"start_line"] isKindOfClass:NSNumber.class]&&path.length&&text;
  if(sourcePage){
-  if(page[@"source_sha256"]){NSMutableDictionary *normalized=[page mutableCopy];normalized[@"sha256"]=page[@"source_sha256"];page=normalized;}
-  NSString *family=[name isEqual:@"classdump_headers"]?@"headers":@"project";
-  NSString *scopeKey=RunProgressJSON(@[family,args[@"job_id"]?:@"",path,page[@"sha256"]?:@""]);
-  NSMutableDictionary *entry=self.readCoverage[scopeKey];NSString *version=[page[@"sha256"] isKindOfClass:NSString.class]?page[@"sha256"]:@"";
-  if(!entry||(version.length&&[entry[@"version"] length]&&![entry[@"version"] isEqual:version])){entry=[@{@"lines":[NSMutableDictionary new],@"version":version,@"path":path} mutableCopy];self.readCoverage[scopeKey]=entry;}
+  NSString *sourceVersion=RunProgressString(page[@"source_sha256"]);if(sourceVersion.length){NSMutableDictionary *normalized=[page mutableCopy];normalized[@"sha256"]=sourceVersion;page=normalized;}
+  NSString *family=[name isEqual:@"classdump_headers"]?@"headers":@"project",*sha=RunProgressString(page[@"sha256"]),*job=RunProgressString(args[@"job_id"]);
+  NSString *scopeKey=RunProgressJSON(@[family,job?:@"",path,sha?:@""]);
+  NSMutableDictionary *entry=self.readCoverage[scopeKey]?:(self.readCoverage[scopeKey]=[@{} mutableCopy]);NSString *version=sha?:@"";
+  NSString *entryVersion=RunProgressString(entry[@"version"]);
+  if(![entry[@"lines"] isKindOfClass:NSMutableDictionary.class]||(version.length&&entryVersion.length&&![entryVersion isEqual:version])){entry=[@{@"lines":[NSMutableDictionary new],@"version":version,@"path":path} mutableCopy];self.readCoverage[scopeKey]=entry;}
   if(version.length)entry[@"version"]=version;
-  NSString *ref=[name isEqual:@"read_context"]?args[@"ref"]:([call[@"id"] length]?[@"result:" stringByAppendingString:call[@"id"]]:nil);if(ref.length)entry[@"ref"]=ref;
+  NSString *ref=[name isEqual:@"read_context"]?RunProgressString(args[@"ref"]):([RunProgressString(call[@"id"]) length]?[@"result:" stringByAppendingString:RunProgressString(call[@"id"])]:nil);if(ref.length)entry[@"ref"]=ref;
   NSMutableDictionary *lines=entry[@"lines"];NSArray *parts=[text componentsSeparatedByString:@"\n"];NSUInteger start=[page[@"start_line"] unsignedIntegerValue],known=0;
   if(start>0&&start<=1000000&&parts.count<=2000){
    for(NSUInteger i=0;i<parts.count;i++){NSString *lineKey=[@(start+i) stringValue],*hash=RunProgressDigest(parts[i]);if([lines[lineKey] isEqual:hash])known++;}
@@ -546,7 +549,7 @@ if([context[@"binaryIDs"] count])[schemas addObjectsFromArray:TFAIBinarySchemas(
   if(count)[self.repeatWindow removeAllObjects];
   // A successful edit permits verification of edited files only. Keep evidence
   // for unrelated files, so a small write cannot reset every repeated read.
-  NSArray *changed=[value[@"files"] isKindOfClass:NSArray.class]?value[@"files"]:@[];
+  NSArray *changed=RunProgressStringArray(value[@"files"]);
   for(NSString *k in [self.observationOrder copy])if([changed containsObject:self.observationPaths[k]]){[self.observations removeObjectForKey:k];[self.observationPaths removeObjectForKey:k];[self.observationOrder removeObject:k];}
   for(NSString *k in [self.outcomeOrder copy])if([changed containsObject:self.outcomePaths[k]]){[self.outcomeObservations removeObjectForKey:k];[self.outcomePaths removeObjectForKey:k];[self.outcomeOrder removeObject:k];}
   for(NSString *k in [self.readCoverageOrder copy])if([changed containsObject:self.readCoverage[k][@"path"]]){[self.readCoverage removeObjectForKey:k];[self.readCoverageOrder removeObject:k];}

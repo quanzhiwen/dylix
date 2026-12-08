@@ -14,7 +14,10 @@ static BOOL RunProgressApplied(NSDictionary *call,NSDictionary *value){
 static BOOL RunProgressMilestone(NSDictionary *call,NSDictionary *value){return value[@"proposal_id"]||value[@"export_id"]||value[@"artifact_id"]||value[@"build_id"]||value[@"jobID"]||RunProgressApplied(call,value)||[call[@"name"] isEqual:@"build_project"];}
 static NSDictionary *RunProgressFacts(NSDictionary *value){NSMutableDictionary *out=[NSMutableDictionary new];for(NSString *k in @[@"proposal_id",@"previewStoredLocally",@"edit_count",@"export_id",@"artifact_id",@"build_id",@"jobID",@"name",@"bytes",@"success",@"applied",@"copied",@"status",@"files",@"state",@"sha256"])if(value[k]&&[RunProgressJSON(@{k:value[k]}) length]<512)out[k]=value[k];return out;}
 // Compare actual outcomes, not display titles, transient receipt IDs or archive wrappers.
-static NSString *RunProgressCallKey(NSDictionary *call){NSMutableDictionary *a=[call[@"arguments"] mutableCopy]?:[NSMutableDictionary new];[a removeObjectForKey:@"tool_title"];return RunProgressDigest(@{@"name":call[@"name"]?:@"",@"arguments":a});}
+static NSDictionary *RunProgressArguments(id arguments){NSMutableDictionary *a=[arguments isKindOfClass:NSDictionary.class]?[arguments mutableCopy]:[NSMutableDictionary new];[a removeObjectForKey:@"tool_title"];return a;}
+static NSString *RunProgressCallKey(NSDictionary *call){return RunProgressDigest(@{@"name":[call[@"name"] isKindOfClass:NSString.class]?call[@"name"]:@"",@"arguments":RunProgressArguments(call[@"arguments"])});}
+static NSString *RunProgressString(id value){return [value isKindOfClass:[NSString class]]?value:([value isKindOfClass:[NSNumber class]]?[value stringValue]:nil);}
+static NSArray *RunProgressStringArray(id value){NSMutableArray *out=[NSMutableArray new];for(id item in [value isKindOfClass:[NSArray class]]?value:@[])if([item isKindOfClass:[NSString class]])[out addObject:item];return out;}
 static NSString *RunProgressOutcome(NSDictionary *call,NSDictionary *value){
  id stable=RunProgressStable(value);
  if([call[@"name"] isEqual:@"read_context"]){
