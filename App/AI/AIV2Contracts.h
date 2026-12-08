@@ -32,6 +32,6 @@ FOUNDATION_EXPORT NSArray<NSDictionary *> *TFAIInternalProjects(void); // main, 
 NS_ASSUME_NONNULL_END
 
 @class UIViewController;
-FOUNDATION_EXPORT void TFAISetSessionOpener(UIViewController *controller,void(^open)(NSDictionary *record));
+FOUNDATION_EXPORT void TFAISetSessionOpener(UIViewController * _Nonnull controller,void(^ _Nonnull open)(NSDictionary * _Nonnull record));
 
 FOUNDATION_EXPORT void TFAIRebindRuntimeWorkspace(id<TFAIRuntime> _Nonnull runtime, NSString * _Nonnull root);
