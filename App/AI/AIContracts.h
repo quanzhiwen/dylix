@@ -64,6 +64,7 @@ typedef void (^TFAIResult)(NSDictionary * _Nullable result, NSError * _Nullable 
 - (void)activateSession:(NSString *)sessionID;
 - (BOOL)configurePermissionPreset:(NSString *)preset paths:(NSArray<NSString *> *)paths error:(NSError **)error;
 - (void)undo:(TFAIResult)completion;
+@property(readonly) BOOL running;
 @end
 FOUNDATION_EXPORT UIViewController *TFAISettingsController(NSString * _Nullable projectID);
 FOUNDATION_EXPORT UIViewController *TFAIChatController(NSString *root, NSString *projectID, id<TFAIRuntime> runtime, void (^openFile)(NSString *,NSUInteger));

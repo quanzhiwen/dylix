@@ -69,7 +69,7 @@ static NSUInteger PendingContextPrefix(NSString *text){NSUInteger pending=0;for(
 @property NSString *responseMessageID;
 @property NSString *usageRequestID;
 @property NSNumber *responseTimestamp;
-@property BOOL running;
+@property(getter=runningFlag) BOOL running;
 @property NSString *backgroundToken,*checkpointRunID,*checkpointState;
 @property NSUInteger checkpointSequence;
 @property NSTimeInterval checkpointTime;
@@ -614,6 +614,7 @@ if([context[@"binaryIDs"] count])[schemas addObjectsFromArray:TFAIBinarySchemas(
  }
  [self runCall:index+1];
 }
+- (BOOL)running {return self.runningFlag;}
 - (void)undo:(TFAIResult)completion {if(!self.root.length){completion(nil,AIError(@"普通会话没有项目修改可撤回"));return;}if(self.running){completion(nil,AIError(@"请先停止当前任务再撤回。"));return;}if(!self.toolbox)self.toolbox=[[TFAIToolbox alloc] initWithRoot:self.root projectID:(self.workspaceToolID?:self.projectID) sessionID:self.sessionID?:@"undo"];[self.toolbox undo:completion];}
 @end
 id<TFAIRuntimeV2> TFAICreateRuntime(NSString *root,NSString *projectID,void (^bridge)(NSString *,NSDictionary *,TFAIResult)) {TFProjectAIRuntime *r=[TFProjectAIRuntime new];r.root=root;r.projectID=projectID;if(root.length)r.workspaceToolID=TFAIProjectID(root);r.bridge=bridge;return r;}
