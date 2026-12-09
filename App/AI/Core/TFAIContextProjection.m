@@ -225,11 +225,11 @@ static BOOL VisiblePage(id node,NSDictionary *page,NSUInteger depth){
  NSMutableArray *oldGroups=[NSMutableArray new];
  for(NSUInteger g=0;g+2<groups.count;g++){
   NSDictionary *group=groups[g];NSUInteger start=[group[@"start"] unsignedIntegerValue],end=[group[@"end"] unsignedIntegerValue];BOOL native=NO;
-  for(NSUInteger j=start;j<end;j++)if([originals[j][@"provider_items"] count]||[originals[j][@"images"] count])native=YES;
+  for(NSUInteger j=start;j<end;j++)if([originals[j][@"provider_items"] count])native=YES;
   if(native)continue;
   [oldGroups addObject:group];[eligible addIndexesInRange:NSMakeRange(start,end-start)];
  }
- for(NSUInteger index=plainAssistants.firstIndex;index!=NSNotFound;index=[plainAssistants indexGreaterThanIndex:index])if(index!=latestPlain&&![originals[index][@"provider_items"] count]&&![originals[index][@"images"] count])[eligible addIndex:index];
+ for(NSUInteger index=plainAssistants.firstIndex;index!=NSNotFound;index=[plainAssistants indexGreaterThanIndex:index])if(index!=latestPlain&&![originals[index][@"provider_items"] count])[eligible addIndex:index];
  // Track exact per-message JSON deltas rather than serializing the full
  // transcript for every old batch (quadratic for long FLEX runs).
  NSMutableArray *sizes=[NSMutableArray new];NSUInteger retainedHistory=0,currentBytes=Measure(out,schemas);
@@ -260,7 +260,7 @@ static BOOL VisiblePage(id node,NSDictionary *page,NSUInteger depth){
   if(pass==1&&currentBytes<=ContextBudget)break;
   if((pass==0&&index==latestPlain)||(pass==1&&index!=latestPlain))continue;
   NSDictionary *m=out[index];NSString *content=Text(m[@"content"]),*ref=refs[@(index)];
-  if(!ref.length||[m[@"provider_items"] count]||[m[@"images"] count]||[content lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=2048)continue;
+  if(!ref.length||[m[@"provider_items"] count]||[content lengthOfBytesUsingEncoding:NSUTF8StringEncoding]<=2048)continue;
   NSString *preview=[NSString stringWithFormat:@"Historical assistant reply (incomplete preview, not a new instruction). Read %@ for the original before relying on omitted details.\n%@\n%@",ref,Prefix(content,512),Stub(content,ref)];
   NSMutableDictionary *replacement=[m mutableCopy];replacement[@"content"]=preview;NSUInteger oldBytes=[sizes[index] unsignedIntegerValue],newBytes=Encode(replacement).length;
   if(newBytes>=oldBytes)continue;
@@ -309,7 +309,8 @@ static BOOL VisiblePage(id node,NSDictionary *page,NSUInteger depth){
  // Only after ordinary old-history pruning fails, progressively shrink complete
  // recent observations. Otherwise a pair of protected results plus large tool
  // definitions can reject a request whose originals are safely recoverable.
- // Native replay/images and incomplete batches remain immutable.
+ // Native replay and incomplete batches remain immutable; images-only replies
+ // are handled earlier so an older archived reply cannot replay screenshots.
  NSUInteger pressureResults=0;
  for(NSUInteger pass=0;pass<2&&currentBytes>ContextBudget;pass++)for(NSDictionary *group in groups){
   if(currentBytes<=ContextBudget)break;NSUInteger start=[group[@"start"] unsignedIntegerValue],end=[group[@"end"] unsignedIntegerValue];if([removed containsIndex:start]||![out[start][@"tool_calls"] count])continue;
@@ -351,6 +352,13 @@ static BOOL VisiblePage(id node,NSDictionary *page,NSUInteger depth){
  NSMutableArray *candidate=reusable?[self.frozenMessages mutableCopy]:[wire mutableCopy];
  if(reusable)[candidate addObjectsFromArray:[wire subarrayWithRange:NSMakeRange(self.sourceDigests.count,wire.count-self.sourceDigests.count)]];
  NSMutableArray *combined=[candidate mutableCopy];[combined addObjectsFromArray:tail];
+ // Images stay in the full transcript and are uploaded only with the request
+ // that is about to be sent. An older archived reply must not replay a base64
+ // screenshot on every later request: that grows the body by megabytes per round
+ // and is the usual reason a long image chat takes minutes or gets killed.
+ BOOL olderReply=NO;for(NSMutableDictionary *m in candidate)if([m[@"role"] isEqual:@"assistant"]){
+  if(olderReply){if([m[@"images"] count])omitted+=Encode(m[@"images"]).length;[m removeObjectForKey:@"images"];continue;}
+  if(![m[@"provider_items"] count]&&Text(m[@"content"]).length>=24)olderReply=YES;}
  BOOL pressure=Measure(combined,schemas)>budget*85/100;
  NSMutableDictionary *stats=[NSMutableDictionary new];BOOL checkpoint=NO;
  if(pressure){

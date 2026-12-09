@@ -1,11 +1,11 @@
 #import "TFAIMarkdown.h"
 // Cache only Foundation parsing results: no view, font or trait access on the parsing queue.
-static NSCache *AIParsedMarkdown(void){static NSCache *cache;static dispatch_once_t once;dispatch_once(&once,^{cache=[NSCache new];cache.totalCostLimit=6*1024*1024;cache.countLimit=512;});return cache;}
+NSCache *TFAIMarkdownCache(void){static NSCache *cache;static dispatch_once_t once;dispatch_once(&once,^{cache=[NSCache new];cache.totalCostLimit=6*1024*1024;cache.countLimit=512;});return cache;}
 NSAttributedString *TFAIParsedMarkdown(NSString *source,BOOL markdown){
  source=source?:@"";if(!markdown)return [[NSAttributedString alloc]initWithString:source];
- NSAttributedString *cached=[AIParsedMarkdown() objectForKey:source];if(cached)return cached;
+ NSAttributedString *cached=[TFAIMarkdownCache() objectForKey:source];if(cached)return cached;
  NSAttributedStringMarkdownParsingOptions *options=[NSAttributedStringMarkdownParsingOptions new];options.interpretedSyntax=NSAttributedStringMarkdownInterpretedSyntaxInlineOnlyPreservingWhitespace;options.allowsExtendedAttributes=NO;options.failurePolicy=NSAttributedStringMarkdownParsingFailureReturnPartiallyParsedIfPossible;
- NSAttributedString *text=[[NSAttributedString alloc]initWithMarkdownString:source options:options baseURL:nil error:nil]?:[[NSAttributedString alloc]initWithString:source];[AIParsedMarkdown() setObject:text forKey:source cost:source.length*2+text.length*4];return text;
+ NSAttributedString *text=[[NSAttributedString alloc]initWithMarkdownString:source options:options baseURL:nil error:nil]?:[[NSAttributedString alloc]initWithString:source];[TFAIMarkdownCache() setObject:text forKey:source cost:source.length*2+text.length*4];return text;
 }
 NSMutableAttributedString *TFAIInlineMarkdown(NSString *source,BOOL markdown){
  UIFont *base=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];NSMutableAttributedString *text=[TFAIParsedMarkdown(source,markdown) mutableCopy];
