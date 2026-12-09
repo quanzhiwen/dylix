@@ -2,7 +2,7 @@
 #import <math.h>
 
 @interface TFAIStreamActivity ()
-@property NSTimeInterval startedAt, lastPacketAt, lastContentAt;
+@property NSTimeInterval startedAt, lastPacketAt, lastContentAt, contentIdleOffset;
 @property BOOL receivedPacket, receivedContent;
 @property NSString *phase;
 @end
@@ -14,15 +14,39 @@
 }
 - (void)packetAt:(NSTimeInterval)now bytes:(NSUInteger)bytes {
  if(!bytes)return;
- self.receivedPacket=YES;self.lastPacketAt=now;
+ self.receivedPacket=YES;
+ if(!self.localOperation)self.lastPacketAt=now;
 }
 - (void)contentAt:(NSTimeInterval)now phase:(NSString *)phase {
  if(![@[@"reasoning",@"replying",@"tool_request"] containsObject:phase])return;
- self.receivedContent=YES;self.lastContentAt=now;self.phase=phase;
+ self.receivedContent=YES;self.phase=phase;
+ if(!self.localOperation)self.lastContentAt=now;
 }
+// Local approval, tool and build time is not provider latency: fold it into the
+// offset once instead of reporting it as "no data for N seconds".
+- (void)setLocalOperation:(BOOL)value {
+ if(value==_localOperation)return;
+ NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+ if(value){self.contentIdleOffset+=[self contentIdleAt:now];self.receivedContent=YES;}
+ else self.lastContentAt=now;
+ _localOperation=value;
+}
+- (NSTimeInterval)contentIdleAt:(NSTimeInterval)now {
+ if(self.localOperation)return self.contentIdleOffset;
+ NSTimeInterval base=self.receivedContent?self.lastContentAt:self.startedAt;
+ return self.contentIdleOffset+MAX(0,now-base);
+}
+- (void)setPaused:(BOOL)value {
+ if(value==_paused)return;
+ if(value)[self setLocalOperation:YES];
+ else if(self.localOperation)[self setLocalOperation:NO];
+ _paused=value;
+}
+- (BOOL)isPaused{return _paused;}
 - (NSDictionary *)statusAt:(NSTimeInterval)now {
- NSTimeInterval packetIdle=MAX(0,now-(self.receivedPacket?self.lastPacketAt:self.startedAt));
- NSTimeInterval contentIdle=MAX(0,now-(self.receivedContent?self.lastContentAt:self.startedAt));
+ // Per-request packet clock. Local operations already own the packet idle time.
+ NSTimeInterval packetIdle=self.localOperation?self.contentIdleOffset:MAX(0,now-(self.receivedPacket?self.lastPacketAt:self.startedAt));
+ NSTimeInterval contentIdle=[self contentIdleAt:now];
  BOOL waiting=!self.receivedContent||contentIdle>=15;
  NSString *message;
  if(packetIdle>=15){message=[NSString stringWithFormat:@"等待服务端数据 · %.0f 秒无新数据",floor(packetIdle)];}

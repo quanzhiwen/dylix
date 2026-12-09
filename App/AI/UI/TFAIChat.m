@@ -609,7 +609,7 @@ static NSString *TFAIChatKey(NSString *root,NSString *project,NSString *session)
 - (void)refreshLiveClocks {
  NSTimeInterval now=NSDate.date.timeIntervalSince1970;if(now-self.lastClockRefresh<.2)return;self.lastClockRefresh=now;
  NSArray *rows=TFAIConversationTimed(self.displayed,self.session[@"turnTimings"],now);self.displayed=rows;
- [UIView performWithoutAnimation:^{for(NSIndexPath *path in self.table.indexPathsForVisibleRows){if(path.row>=rows.count)continue;NSDictionary *row=rows[path.row];if(row[@"foldID"])[(TFAIMessageCell *)[self.table cellForRowAtIndexPath:path] refreshClock:row];}}];
+ [UIView performWithoutAnimation:^{for(NSIndexPath *path in self.table.indexPathsForVisibleRows){if(path.row>=rows.count)continue;NSDictionary *row=rows[path.row];if(row[@"foldID"]){TFAIMessageCell *cell=(TFAIMessageCell *)[self.table cellForRowAtIndexPath:path];if([cell respondsToSelector:@selector(refreshClock:)])[cell refreshClock:row];}}}];
 }
 - (void)rebuildDisplay {
  self.renderEpoch++;
@@ -637,6 +637,20 @@ static NSString *TFAIChatKey(NSString *root,NSString *project,NSString *session)
 - (void)applyPreparedDisplay:(NSMutableArray *)visible {
  CFTimeInterval start=CACurrentMediaTime();
  NSArray *old=self.displayed?:@[];BOOL same=old.count==visible.count;for(NSUInteger i=0;same&&i<old.count;i++)same=[old[i][@"rowID"] isEqual:visible[i][@"rowID"]];CGPoint offset=self.table.contentOffset;NSDictionary *anchor=self.pendingViewportAnchor?:((!self.followBottom&&!self.restoringScroll)?[self captureViewport]:nil);self.pendingViewportAnchor=nil;self.viewportPreferredRow=nil;self.displayed=visible;
+ @try{[self commitDisplayFrom:old to:visible same:same offset:offset anchor:anchor];}
+ @catch(NSException *exception){
+  // A row-count mismatch inside endUpdates throws; rebuild the table instead of aborting.
+  NSLog(@"[Dylix AI] display commit fell back to reload: %@",exception.reason);
+  @try{[self.table reloadData];[self.table layoutIfNeeded];if(self.followBottom)[self jumpBottom];else[self restoreViewport:anchor fallback:offset];}@catch(NSException *inner){}
+ }
+ if(!visible.count){UILabel *empty=[UILabel new];empty.text=self.standalone?@"从一个问题开始\n\n可读取附件、创建或克隆项目\n项目操作按所选权限执行":@"从一个问题开始\n\n问答分析 · 开发先预览再修改";empty.numberOfLines=0;empty.textAlignment=NSTextAlignmentCenter;empty.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];empty.textColor=UIColor.secondaryLabelColor;self.table.backgroundView=empty;}else self.table.backgroundView=nil;}
+ if(self.pendingLocateMessageID.length){for(NSUInteger index=0;index<visible.count;index++)if([visible[index][@"messageID"] isEqual:self.pendingLocateMessageID]||[visible[index][@"rowID"] isEqual:self.pendingLocateMessageID]){[self.table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:index inSection:0] atScrollPosition:UITableViewScrollPositionTop animated:NO];self.pendingLocateMessageID=nil;break;}}}
+ self.lastRenderCommit=CACurrentMediaTime();self.renderCommitCount++;NSTimeInterval duration=self.lastRenderCommit-start;self.maximumCommitDuration=MAX(self.maximumCommitDuration,duration);self.totalCommitDuration+=duration;
+#if TARGET_OS_SIMULATOR
+ if(!self.renderMeasurements)self.renderMeasurements=[NSMutableArray new];if(self.renderMeasurements.count<300)[self.renderMeasurements addObject:@{@"ms":@(duration*1000),@"rows":@(visible.count),@"running":@(self.running)}];
+#endif
+}
+- (void)commitDisplayFrom:(NSArray *)old to:(NSMutableArray *)visible same:(BOOL)same offset:(CGPoint)offset anchor:(NSDictionary *)anchor {
  [UIView performWithoutAnimation:^{
  // Configure retained cells using OLD indices before UIKit measures the new snapshot.
  // A reply can grow in the very commit that removes the processing row.
@@ -648,9 +662,6 @@ static NSString *TFAIChatKey(NSString *root,NSString *project,NSString *session)
  for(NSUInteger i=0;i<newIDs.count;i++)if([oldIDs containsObject:newIDs[i]])[retainedNew addObject:newIDs[i]];else[inserted addObject:[NSIndexPath indexPathForRow:i inSection:0]];
  if([retainedOld isEqual:retainedNew]){[self.table beginUpdates];if(removed.count)[self.table deleteRowsAtIndexPaths:removed withRowAnimation:UITableViewRowAnimationNone];if(inserted.count)[self.table insertRowsAtIndexPaths:inserted withRowAnimation:UITableViewRowAnimationNone];[self.table endUpdates];}else[self.table reloadData];
  }[self.table layoutIfNeeded];if(self.restoringScroll){self.table.contentOffset=CGPointMake(0,MAX(-self.table.adjustedContentInset.top,MIN(self.savedScroll,MAX(0,self.table.contentSize.height-self.table.bounds.size.height))));self.restoringScroll=NO;}else if(self.followBottom)[self jumpBottom];else{[self restoreViewport:anchor fallback:offset];}}];
- if(!visible.count){UILabel *empty=[UILabel new];empty.text=self.standalone?@"从一个问题开始\n\n可读取附件、创建或克隆项目\n项目操作按所选权限执行":@"从一个问题开始\n\n问答分析 · 开发先预览再修改";empty.numberOfLines=0;empty.textAlignment=NSTextAlignmentCenter;empty.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];empty.textColor=UIColor.secondaryLabelColor;self.table.backgroundView=empty;}else self.table.backgroundView=nil;
- if(self.pendingLocateMessageID.length){for(NSUInteger index=0;index<visible.count;index++)if([visible[index][@"messageID"] isEqual:self.pendingLocateMessageID]||[visible[index][@"rowID"] isEqual:self.pendingLocateMessageID]){[self.table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:index inSection:0] atScrollPosition:UITableViewScrollPositionTop animated:NO];self.pendingLocateMessageID=nil;break;}}
- self.lastRenderCommit=CACurrentMediaTime();self.renderCommitCount++;NSTimeInterval duration=self.lastRenderCommit-start;self.maximumCommitDuration=MAX(self.maximumCommitDuration,duration);self.totalCommitDuration+=duration;
 #if TARGET_OS_SIMULATOR
  if(!self.renderMeasurements)self.renderMeasurements=[NSMutableArray new];if(self.renderMeasurements.count<300)[self.renderMeasurements addObject:@{@"ms":@(duration*1000),@"rows":@(visible.count),@"running":@(self.running)}];
 #endif
@@ -676,8 +687,21 @@ static void TFAIResumeIfIdle(TFAIChat *chat,NSDictionary *checkpoint,BOOL fresh)
 - (NSDictionary *)connectionWithEffort{[self refreshThinkingOverride];NSMutableDictionary *connection=[self.selectedConnection mutableCopy];if(self.reasoningEffort.length&&![self.reasoningEffort isEqual:@"auto"])connection[@"reasoningEffort"]=self.reasoningEffort;else[connection removeObjectForKey:@"reasoningEffort"];return connection;}
 - (void)beginTurnTiming{NSDictionary *user=self.messages.lastObject;NSString *mid=user[@"messageID"];if(!mid.length)return;NSMutableDictionary *times=[self.session[@"turnTimings"] mutableCopy]?:[NSMutableDictionary new];times[mid]=@{@"start":@(NSDate.date.timeIntervalSince1970)};self.session[@"turnTimings"]=times;}
 - (void)finishTurnTiming{NSString *mid=nil;for(NSDictionary *message in self.messages.reverseObjectEnumerator)if([message[@"role"] isEqual:@"user"]){mid=message[@"messageID"];break;}NSMutableDictionary *times=[self.session[@"turnTimings"] mutableCopy];NSMutableDictionary *time=[times[mid?:@""] mutableCopy];if(!time||time[@"end"])return;time[@"end"]=@(NSDate.date.timeIntervalSince1970);time[@"duration"]=@(MAX(0,[time[@"end"] doubleValue]-[time[@"start"] doubleValue]));times[mid]=time;self.session[@"turnTimings"]=times;}
+// Stream/host events arrive on the main queue; a malformed frame from a flaky
+// connection must never terminate the app, so the body is fenced and partial
+// state is rebuilt from storage instead.
 - (void)handleEvent:(NSDictionary *)event {
+ if(![event isKindOfClass:NSDictionary.class])return;
+ @try{[self processEvent:event];}
+ @catch(NSException *exception){
+  NSLog(@"[Dylix AI] event %@ dropped: %@",[event[@"type"] isKindOfClass:NSString.class]?event[@"type"]:@"?",exception.reason);
+  self.dirtyRender=YES;
+  dispatch_async(dispatch_get_main_queue(),^{@try{[self rebuildDisplay];}@catch(NSException *inner){}});
+ }
+}
+- (void)processEvent:(NSDictionary *)event {
  NSString *type=event[@"type"];
+ if(![type isKindOfClass:NSString.class])return;
  if(self.inFlight&&![@[@"done",@"error"] containsObject:type])[self armReplyWatchdog];
  if([type isEqual:@"user_queued"]){[self.messages addObject:event[@"message"]];self.status.text=[event[@"delivery"] isEqual:@"steering"]?@"补充已接收 · 正在切换到最新要求":@"补充已接收 · 当前工具结束后优先处理，跳过后续旧操作";[self persist];[self rebuildDisplay];return;}
  if([type isEqual:@"user_queue_consumed"]){self.messages=[TFAIMessageMetadata(event[@"messages"],nil) mutableCopy];self.assistantIndex=NSNotFound;self.activeAssistantMessageID=nil;self.status.text=@"已接入补充 · 正在重新规划";[self persist];[self rebuildDisplay];return;}
@@ -725,7 +749,7 @@ static void TFAIResumeIfIdle(TFAIChat *chat,NSDictionary *checkpoint,BOOL fresh)
 // Host-side terminals (watchdog/background suspension) fire onMain while the
 // connector is busy; a newer checkpoint for this session means another live
 // runtime replaced this run, so its stale terminal must not mutate the chat.
-- (BOOL)takeOverLiveRun{for(TFAIChat *other in TFAIOpenChats().objectEnumerator){if(other==self)continue;NSDictionary *checkpoint=[other.session[@"runtimeCheckpoint"] isKindOfClass:NSDictionary.class]?other.session[@"runtimeCheckpoint"]:nil;if(other.running&&[other.session[@"id"] isEqual:self.session[@"id"]]&&[checkpoint[@"state"] isEqual:@"running"]){self.running=YES;self.inFlight=YES;[self armReplyWatchdog];self.session[@"state"]=@"streaming";TFAIActiveChats()[self.activeKey]=self;TFAISetSessionLiveRun(self.projectID,self.session[@"id"],YES);[self updateSend];return YES;}}return NO;}
+- (BOOL)takeOverLiveRun{for(TFAIChat *other in TFAIOpenChats().objectEnumerator){if(other==self)continue;NSDictionary *checkpoint=[other.session[@"runtimeCheckpoint"] isKindOfClass:NSDictionary.class]?other.session[@"runtimeCheckpoint"]:nil;if(other.running&&[other.session[@"id"] isEqual:self.session[@"id"]]&&([other.session[@"runtimeCheckpoint"] isKindOfClass:NSDictionary.class]?[checkpoint[@"state"] isEqual:@"running"]:YES)){self.running=YES;self.inFlight=YES;[self armReplyWatchdog];self.session[@"state"]=@"streaming";TFAIActiveChats()[self.activeKey]=self;TFAISetSessionLiveRun(self.projectID,self.session[@"id"],YES);[self updateSend];return YES;}}return NO;}
 - (void)resumeAnalysis{if(self.loading||self.running)return;if(!self.messages.count)return;if(TFAISessionHasLiveRun(self.projectID,self.session[@"id"])){[self takeOverLiveRun];return;}NSMutableArray *request=[NSMutableArray new];for(NSDictionary *m in self.messages)if([@[@"system",@"user",@"assistant",@"tool"] containsObject:m[@"role"]])[request addObject:m];self.running=YES;self.inFlight=YES;self.autoResumePending=NO;self.autoResumeAttempts=0;self.permissionNeedsActivation=YES;self.streamStatus=nil;self.session[@"state"]=@"running";self.session[@"recoveryAvailable"]=@NO;self.session[@"runtimeCheckpoint"]=nil;self.status.text=@"继续处理 · 已保留此前收到的内容";TFAISetSessionLiveRun(self.projectID,self.session[@"id"],YES);TFAIActiveChats()[self.activeKey]=self;[self armReplyWatchdog];[self updateSend];[self beginTurnTiming];[self.runtime send:request session:self.session[@"id"]];}
 - (void)menu{UIAlertController *a=[UIAlertController alertControllerWithTitle:@"会话操作" message:@"聊天与代码版本分别管理" preferredStyle:UIAlertControllerStyleActionSheet];
  [a addAction:[UIAlertAction actionWithTitle:@"Agent 能力" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){__weak typeof(self) weak=self;UIViewController *page=TFAIAgentSettingsControllerWithBrowserAction(self.root,self.session[@"id"],^(NSString *url){TFAIChat *chat=weak;if(!chat)return;NSString *prefix=chat.input.text.length?[chat.input.text stringByAppendingString:@"\n"]:@"";chat.input.text=[prefix stringByAppendingFormat:@"请查看这个网页并回答我的问题：%@",url];chat.placeholder.hidden=YES;[chat updateInputHeight];[chat persist];[chat.navigationController popToViewController:chat animated:YES];});[self.navigationController pushViewController:page animated:YES];}]];
