@@ -158,15 +158,16 @@ jobs:
             exit 0
           fi
           NEXT="$MAJOR.$MINOR.$((PATCH + 1))"
-          sed -i.bak "s/'CFBundleShortVersionString': '1\.1\.4'/'CFBundleShortVersionString': '$NEXT'/" scripts/build.py
-          sed -i.bak "s/'1\.1\.4\.%s'/'$NEXT.%s'/" scripts/build.py
+          # build.py keys the default version off bare "1.1.4" and "1.1.4.%s"; the sed
+          # assert only guarantees both. The older "': '1.1.4'" form no longer exists.
+          sed -i.bak "s/'1\.1\.4'/'$NEXT'/g; s/'1\.1\.4\.%s'/'$NEXT.%s'/g" scripts/build.py
           rm -f scripts/build.py.bak
           python3 - "$NEXT" <<'PY'
           import pathlib, sys
           next_version = sys.argv[1]
           path = pathlib.Path('scripts/build.py')
           text = path.read_text()
-          assert "'CFBundleShortVersionString': '%s'" % next_version in text, 'version literal not updated'
+          assert "'%s'" % next_version in text, 'version literal not updated'
           assert "'%s.%%s'" % next_version in text, 'carry default not updated'
           path.write_text(text)
           release = pathlib.Path('docs/RELEASE_%s.md' % next_version)
