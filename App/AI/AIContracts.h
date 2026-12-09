@@ -27,6 +27,9 @@ typedef void (^TFAIResult)(NSDictionary * _Nullable result, NSError * _Nullable 
 - (void)cancel;
 - (void)discover:(NSDictionary *)connection completion:(TFAIResult)completion;
 - (void)probe:(NSDictionary *)connection capability:(NSString *)capability completion:(TFAIResult)completion;
+// Tool/build/approval time stays silent instead of looking like provider latency.
+- (void)pauseForLocalOperation;
+- (void)opStarted;
 @end
 // Tool schemas are OpenAI function objects {name,description,parameters}; no type:function wrapper.
 // Requests: {id,name,arguments:object}. prepare has NO side effects.
