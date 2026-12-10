@@ -103,7 +103,9 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
 @interface TFAITailTextView : UITextView
 @property CADisplayLink *fadeLink;
 // The label replaces the text storage while a reply streams; once it ends, the rich
-// text view renders the full block and the label is dropped.
+// text view renders the full block and the label is dropped. The table measures rows
+// through the text view's intrinsic size, so that size must follow the label while it
+// is the visible content (text storage is emptied, so its own size is zero).
 @property UILabel *streamLabel;
 - (void)showText:(NSAttributedString *)text animate:(BOOL)animate;
 - (void)showStreamingText:(NSString *)source builder:(NSMutableAttributedString *(^)(NSString *segment))builder animate:(BOOL)animate;
@@ -117,10 +119,20 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
  NSAttributedString *tail=builder(source?:@"");
  if(!self.streamLabel){self.streamLabel=[UILabel new];self.streamLabel.numberOfLines=0;self.streamLabel.accessibilityLabel=@"回复内容";[self addSubview:self.streamLabel];
   [NSLayoutConstraint activateConstraints:@[[self.streamLabel.topAnchor constraintEqualToAnchor:self.topAnchor],[self.streamLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],[self.streamLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:self.textContainerInset.left+self.textContainer.lineFragmentPadding],[self.streamLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-(self.textContainerInset.right+self.textContainer.lineFragmentPadding)]]];}
- self.streamLabel.attributedText=tail;[self.textStorage replaceCharactersInRange:NSMakeRange(0,self.textStorage.length) withAttributedString:[[NSAttributedString alloc] initWithString:@""]];[self invalidateIntrinsicContentSize];[self setNeedsLayout];
+ self.streamLabel.attributedText=tail;[self.textStorage replaceCharactersInRange:NSMakeRange(0,self.textStorage.length) withAttributedString:[[NSAttributedString alloc] initWithString:@""]];[self invalidateIntrinsicContentSize];
 }
+// Rows size through this text view, so while the label carries the reply the height must
+// come from the label's wrapped text, not from the emptied text storage (which is 0). The
+// width comes from the label's own max layout width, which layoutSubviews keeps in sync
+// with the container width; a zero width would report an unusable height.
+- (CGSize)intrinsicContentSize {
+ if(self.streamLabel){CGFloat width=self.streamLabel.preferredMaxLayoutWidth;if(width<=0)width=CGRectGetWidth(self.bounds)-self.textContainerInset.left-self.textContainerInset.right;if(width<=0)return CGSizeMake(UIViewNoIntrinsicMetric,-1);CGFloat height=ceil([self.streamLabel sizeThatFits:CGSizeMake(width,CGFLOAT_MAX)].height);return CGSizeMake(UIViewNoIntrinsicMetric,height+self.textContainerInset.top+self.textContainerInset.bottom);}
+ return [super intrinsicContentSize];
+}
+- (void)layoutSubviews{[super layoutSubviews];if(self.streamLabel){CGFloat width=CGRectGetWidth(self.bounds)-self.textContainerInset.left-self.textContainerInset.right;if(width>0&&fabs(width-self.streamLabel.preferredMaxLayoutWidth)>.5){self.streamLabel.preferredMaxLayoutWidth=width;[self invalidateIntrinsicContentSize];}}}
+
 - (void)showText:(NSAttributedString *)text animate:(BOOL)animate {
- if(self.streamLabel){[self.streamLabel removeFromSuperview];self.streamLabel=nil;}
+ if(self.streamLabel){[self.streamLabel removeFromSuperview];self.streamLabel=nil;[self invalidateIntrinsicContentSize];}
  NSAttributedString *old=self.attributedText;if([old isEqualToAttributedString:text])return;
  NSUInteger start=old.length;BOOL prefix=start&&text.length>=start&&[text.string hasPrefix:old.string];
  [self.fadeLink invalidate];self.fadeLink=nil;TFAITailLayoutManager *layout=(id)self.layoutManager;layout.freshRange=NSMakeRange(0,0);
@@ -160,6 +172,7 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
 @property NSDictionary *renderedMessage;
 @property NSArray *stableParts;
 @property NSString *stableMessageID;
+@property BOOL streamedLabel;
 @property TFAIShimmerLabel *processingLabel;
 @property(copy) void(^selectionChanged)(BOOL);
 @property NSLayoutConstraint *richBottom;
@@ -275,8 +288,22 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
 }
 - (void)configureAssistant:(NSDictionary *)m source:(NSString *)text {
  NSArray *parts=m[@"renderBlocks"]?:TFAIMessageBlocks(text);NSString *identity=[NSString stringWithFormat:@"%@/%@",m[@"rowID"]?:m[@"messageID"]?:@"anonymous",UIApplication.sharedApplication.preferredContentSizeCategory];
- BOOL same=[self.stableMessageID isEqual:identity]&&self.stableParts!=nil;BOOL streaming=[m[@"streaming"] boolValue];if(streaming&&!same){self.stableMessageID=identity;}
+ BOOL streaming=[m[@"streaming"] boolValue];BOOL reusedCell=![self.stableMessageID isEqual:identity];if(reusedCell)self.streamedLabel=NO;BOOL fromStream=!streaming&&self.streamedLabel;if(streaming)self.streamedLabel=YES;
+ BOOL same=[self.stableMessageID isEqual:identity]&&self.stableParts!=nil&&!fromStream;if(streaming&&!same){self.stableMessageID=identity;}
+ // Streaming showed the reply as one label, not the block views, so the first ending frame
+ // rebuilds the block views from scratch instead of trusting the streamed parts/views.
  if(!same){for(UIView *v in self.richContent.arrangedSubviews){[self.richContent removeArrangedSubview:v];[v removeFromSuperview];}self.stableParts=@[];self.stableMessageID=identity;}
+ self.streamedLabel=streaming;
+ // Streaming renders the whole visible reply in one label: block parsing is only needed
+ // once the reply ends, and steady view reuse per commit is what used to flicker.
+ if(streaming){
+  self.richSignature=nil;self.processingLabel=nil;self.richContent.hidden=NO;self.body.hidden=YES;self.bodyBottom.active=NO;self.richBottom.active=YES;
+  TFAITailTextView *tail=nil;if(self.richContent.arrangedSubviews.count==1&&[self.richContent.arrangedSubviews.firstObject isKindOfClass:TFAITailTextView.class])tail=self.richContent.arrangedSubviews.firstObject;
+  if(!tail){for(UIView *v in self.richContent.arrangedSubviews){[self.richContent removeArrangedSubview:v];[v removeFromSuperview];}tail=[[TFAITailTextView alloc]initWithFrame:CGRectZero textContainer:nil];tail.delegate=self;tail.backgroundColor=UIColor.clearColor;tail.editable=NO;tail.scrollEnabled=NO;tail.selectable=NO;tail.adjustsFontForContentSizeCategory=YES;tail.textContainerInset=UIEdgeInsetsZero;tail.textContainer.lineFragmentPadding=0;[self.richContent addArrangedSubview:tail];}
+  TFAIChatCheckpoint([NSString stringWithFormat:@"stream cell %lu chars",(unsigned long)text.length]);
+  NSString *whole=text?:@"";[tail showStreamingText:whole builder:^NSMutableAttributedString *(NSString *segment){NSMutableAttributedString *formatted=TFAIInlineMarkdown(segment,YES);return formatted;} animate:YES];
+  NSMutableArray *codes=[NSMutableArray new];for(NSDictionary *part in parts)if([part[@"kind"] isEqual:@"code"])[codes addObject:@{@"source":part[@"text"]?:@"",@"language":part[@"language"]?:@""}];self.codeBlocks=codes;self.stableParts=parts;return;
+ }
  self.richSignature=nil;self.processingLabel=nil;self.richContent.hidden=NO;self.body.hidden=YES;self.bodyBottom.active=NO;self.richBottom.active=YES;
  NSMutableArray *codes=[NSMutableArray new];for(NSDictionary *part in parts)if([part[@"kind"] isEqual:@"code"])[codes addObject:@{@"source":part[@"text"]?:@"",@"language":part[@"language"]?:@""}];self.codeBlocks=codes;
  for(NSUInteger index=0;index<parts.count;index++){
