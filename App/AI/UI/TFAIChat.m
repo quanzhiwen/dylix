@@ -100,47 +100,50 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
 // Fields after the last stable newline are irrelevant to earlier glyphs, so a
 // growing stream only re-parses and replaces them.
 @property NSUInteger streamingStableCut;
-@property NSUInteger streamingStableBreak;
 @property CGFloat streamingCutWidth;
 - (void)showText:(NSAttributedString *)text animate:(BOOL)animate;
 - (void)showStreamingText:(NSString *)source builder:(NSMutableAttributedString *(^)(NSString *segment))builder animate:(BOOL)animate;
 @end
 @implementation TFAITailTextView
 - (instancetype)initWithFrame:(CGRect)frame textContainer:(NSTextContainer *)ignored {NSTextStorage *storage=[NSTextStorage new];TFAITailLayoutManager *layout=[TFAITailLayoutManager new];[storage addLayoutManager:layout];NSTextContainer *container=[[NSTextContainer alloc]initWithSize:CGSizeMake(0,CGFLOAT_MAX)];container.widthTracksTextView=YES;[layout addTextContainer:container];return [super initWithFrame:frame textContainer:container];}
-// Character boundaries measured in streaming layout space (the layout manager
-// pads container widths to the view width), so a committed cut always keeps
-// laying out in the slot it was committed in, before and after the view resizes.
-- (NSUInteger)streamingNewlineCutFor:(NSString *)source width:(CGFloat)width length:(NSUInteger)length{
- if(!length||width<=0||self.streamingCutWidth<=0)return 0;NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];paragraph.lineBreakMode=NSLineBreakByWordWrapping;CGFloat padding=self.textContainer.lineFragmentPadding*2;NSString *text=[source substringToIndex:length];NSArray *lines=[text componentsSeparatedByString:@"\n"];CGFloat used=0;NSUInteger offset=0;NSUInteger slot=(NSUInteger)floor(used/(width+padding));NSUInteger boundary=0;
- for(NSUInteger index=0;index+1<lines.count;index++){NSString *line=lines[index];offset+=line.length+1;CGRect r=[line boundingRectWithSize:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName:[UIFont preferredFontForTextStyle:UIFontTextStyleBody],NSParagraphStyleAttributeName:paragraph} context:nil];NSUInteger next=(NSUInteger)floor((used+r.size.width+padding)/(width+padding));if(next>slot)boundary=offset;used+=ceil(r.size.width)+padding;}
- return boundary;
+// Boundaries after lines that changed the wrapped-line count, in layout space
+// (the layout manager pads container widths to the view width). A committed run
+// keeps the same wrap slots after the cut as it had before it.
+- (NSArray<NSNumber *> *)streamingCutsFor:(NSString *)source{
+ NSMutableParagraphStyle *paragraph=[NSMutableParagraphStyle new];paragraph.lineBreakMode=NSLineBreakByWordWrapping;CGFloat padding=self.textContainer.lineFragmentPadding*2;CGFloat width=MAX(1,self.bounds.size.width+padding);NSMutableArray *cuts=[NSMutableArray new];NSString *text=source?:@"";NSArray *lines=[text componentsSeparatedByString:@"\n"];CGFloat used=0;NSUInteger offset=0;NSUInteger slot=(NSUInteger)floor(used/width);NSDictionary *attributes=@{NSFontAttributeName:[UIFont preferredFontForTextStyle:UIFontTextStyleBody],NSParagraphStyleAttributeName:paragraph};
+ for(NSUInteger index=0;index+1<lines.count;index++){NSString *line=lines[index];offset+=line.length+1;CGRect r=[line boundingRectWithSize:CGSizeMake(CGFLOAT_MAX,CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes context:nil];NSUInteger next=(NSUInteger)floor((used+ceil(r.size.width)+padding)/width);if(next>slot)[cuts addObject:@(offset)];used+=ceil(r.size.width)+padding;slot=next;}
+ return cuts;
 }
-- (void)streamingCutDrifted{CGFloat width=self.bounds.size.width;if(width<=0)return;if(self.streamingCutWidth<=0){self.streamingCutWidth=width;return;}if(fabs(width-self.streamingCutWidth)>1)self.streamingStableCut=self.streamingStableBreak=[self streamingNewlineCutFor:(self.textStorage.string?:@"") width:width length:self.streamingStableBreak];self.streamingCutWidth=width;}
-// Rebuild only the part after the last trustworthy cut. Cuts stop just past the
-// first wrapped newline so the following (height-changing) run stays in the tail.
+- (void)streamingCutDrifted{CGFloat width=self.bounds.size.width;if(width<=0)return;if(self.streamingCutWidth<=0){self.streamingCutWidth=width;return;}if(fabs(width-self.streamingCutWidth)>1){NSUInteger kept=0;for(NSNumber *value in [self streamingCutsFor:self.textStorage.string])if(value.unsignedIntegerValue<=self.streamingStableCut)kept=value.unsignedIntegerValue;self.streamingStableCut=kept;}self.streamingCutWidth=width;}
+// Rebuild only the part after the last trustworthy cut. The distance from that cut
+// to the growing end changes line counts, never the cut itself.
 - (void)showStreamingText:(NSString *)source builder:(NSMutableAttributedString *(^)(NSString *))builder animate:(BOOL)animate {
- source=source?:@"";NSUInteger length=source.length,cut=self.streamingStableCut,stable=self.streamingStableBreak;
+ NSString *text=source?:@"";NSUInteger length=text.length;
+ if(!length||length>=10000){[self showText:builder(text) animate:animate];return;}
  NSString *stored=self.textStorage.string?:@"";
- BOOL canContinue=length>=cut&&cut<=stable&&cut<=stored.length&&[[source substringToIndex:cut] isEqualToString:[stored substringToIndex:cut]];
+ NSUInteger cut=self.streamingStableCut;
+ BOOL canContinue=cut&&cut<length&&cut<=stored.length&&[[text substringToIndex:cut] isEqualToString:[stored substringToIndex:cut]];
  if(!canContinue)cut=0;
- [self layoutIfNeeded];NSUInteger boundary=[self streamingNewlineCutFor:source width:self.bounds.size.width length:length];
- if(boundary>cut){[self.textStorage beginEditing];[self.textStorage replaceCharactersInRange:NSMakeRange(cut,stored.length-cut) withAttributedString:builder([source substringToIndex:boundary])];[self.textStorage endEditing];self.streamingStableCut=cut=boundary;}
- self.streamingStableBreak=boundary;self.streamingCutWidth=self.bounds.size.width;
- NSAttributedString *tail=builder([source substringFromIndex:cut]);
+ // Once committed, a cut stays until the text before it changes; re-cutting on
+ // width drift would make later cuts overwrite ones committed across a resize.
+ NSArray<NSNumber *> *cuts=[self streamingCutsFor:text];NSUInteger boundary=0;for(NSNumber *value in cuts)if(value.unsignedIntegerValue<=cut)boundary=value.unsignedIntegerValue;
+ if(!boundary)boundary=cuts.count?cuts.lastObject.unsignedIntegerValue:0;
+ if(boundary>cut){[self.textStorage beginEditing];[self.textStorage replaceCharactersInRange:NSMakeRange(cut,stored.length-cut) withAttributedString:builder([text substringToIndex:boundary])];[self.textStorage endEditing];cut=boundary;}
+ self.streamingStableCut=boundary;self.streamingCutWidth=self.bounds.size.width;
+ NSAttributedString *tail=builder([text substringFromIndex:cut]);
  // Opacity only: never mutate the stable part or its cut, so growth appends to
  // the same run and mid-fade glyphs never lose their line or disappear.
  [self.fadeLink invalidate];self.fadeLink=nil;TFAITailLayoutManager *layout=(id)self.layoutManager;layout.freshRange=NSMakeRange(0,0);
  NSString *current=self.textStorage.string?:@"";
+ if(current.length<cut)current=[text substringToIndex:MIN(cut,text.length)];
  [self.textStorage beginEditing];[self.textStorage replaceCharactersInRange:NSMakeRange(cut,current.length-cut) withAttributedString:tail];[self.textStorage endEditing];
  [self.layoutManager ensureLayoutForTextContainer:self.textContainer];[self invalidateIntrinsicContentSize];[self setNeedsLayout];
- // The newest token sits at the end of the growing tail: a fixed short window
- // there would keep replaying the fade instead of settling.
- NSRange tailRange=NSMakeRange(cut,MAX(0,length-cut));BOOL fresh=animate&&tailRange.length&&self.window&&tailRange.length<=320&&length<10000&&!UIAccessibilityIsReduceMotionEnabled()&&!NSIntersectionRange(tailRange,layout.freshRange).length;
+ NSRange tailRange=NSMakeRange(cut,MAX(0,length-cut));BOOL fresh=animate&&tailRange.length&&self.window&&tailRange.length<=320&&!UIAccessibilityIsReduceMotionEnabled();
  if(fresh){layout.freshRange=tailRange;layout.freshStart=CACurrentMediaTime();self.fadeLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(fadeTick:)];self.fadeLink.preferredFramesPerSecond=60;[self.fadeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];}
 }
 - (void)setFrame:(CGRect)frame{[super setFrame:frame];[self streamingCutDrifted];}
 - (void)showText:(NSAttributedString *)text animate:(BOOL)animate {
- self.streamingStableCut=0;self.streamingStableBreak=0;self.streamingCutWidth=0;
+ self.streamingStableCut=0;self.streamingCutWidth=0;
  NSAttributedString *old=self.attributedText;if([old isEqualToAttributedString:text])return;
  NSUInteger start=old.length;BOOL prefix=start&&text.length>=start&&[text.string hasPrefix:old.string];
  [self.fadeLink invalidate];self.fadeLink=nil;TFAITailLayoutManager *layout=(id)self.layoutManager;layout.freshRange=NSMakeRange(0,0);
