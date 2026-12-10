@@ -143,8 +143,8 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
  if(current.length<cut)current=[text substringToIndex:MIN(cut,text.length)];
  [self.textStorage beginEditing];[self.textStorage replaceCharactersInRange:NSMakeRange(cut,current.length-cut) withAttributedString:tail];[self.textStorage endEditing];
  [self.layoutManager ensureLayoutForTextContainer:self.textContainer];[self invalidateIntrinsicContentSize];[self setNeedsLayout];
- NSRange tailRange=NSMakeRange(cut,MAX(0,length-cut));BOOL fresh=animate&&tailRange.length&&self.window&&tailRange.length<=320&&!UIAccessibilityIsReduceMotionEnabled();
- if(fresh){layout.freshRange=tailRange;layout.freshStart=CACurrentMediaTime();self.fadeLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(fadeTick:)];self.fadeLink.preferredFramesPerSecond=60;[self.fadeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];}
+ NSRange tailRange=NSMakeRange(cut,MAX(0,length-cut));BOOL fresh=animate&&tailRange.length&&self.window&&tailRange.length<=320&&!UIAccessibilityIsReduceMotionEnabled()&&CACurrentMediaTime()-layout.freshStart>1.2;
+ if(fresh){layout.freshRange=tailRange;layout.freshStart=CACurrentMediaTime();self.fadeLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(fadeTick:)];self.fadeLink.preferredFramesPerSecond=30;[self.fadeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];}
 }
 - (void)setFrame:(CGRect)frame{[super setFrame:frame];[self streamingCutDrifted];}
 - (void)showText:(NSAttributedString *)text animate:(BOOL)animate {
@@ -155,7 +155,7 @@ static NSMutableArray *AIPrepareDisplayRows(NSArray *snapshot){NSMutableArray *p
  if(prefix&&[[text attributedSubstringFromRange:NSMakeRange(0,start)] isEqualToAttributedString:old])[self.textStorage appendAttributedString:[text attributedSubstringFromRange:NSMakeRange(start,text.length-start)]];else self.attributedText=text;
  [self.layoutManager ensureLayoutForTextContainer:self.textContainer];[self invalidateIntrinsicContentSize];[self setNeedsLayout];
  // Reveal the whole committed batch immediately; only its drawing opacity animates.
- if(animate&&text.length<10000&&self.window&&!UIAccessibilityIsReduceMotionEnabled()&&(prefix||!old.length)&&text.length-start<=800&&text.length>start){layout.freshRange=NSMakeRange(start,text.length-start);layout.freshStart=CACurrentMediaTime();self.fadeLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(fadeTick:)];self.fadeLink.preferredFramesPerSecond=60;[self.fadeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];}
+ if(animate&&text.length<10000&&self.window&&!UIAccessibilityIsReduceMotionEnabled()&&(prefix||!old.length)&&text.length-start<=800&&text.length>start){layout.freshRange=NSMakeRange(start,text.length-start);layout.freshStart=CACurrentMediaTime();self.fadeLink=[CADisplayLink displayLinkWithTarget:self selector:@selector(fadeTick:)];self.fadeLink.preferredFramesPerSecond=30;[self.fadeLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];}
 }
 - (void)fadeTick:(CADisplayLink *)link{[self.layoutManager invalidateDisplayForCharacterRange:((TFAITailLayoutManager *)self.layoutManager).freshRange];if(CACurrentMediaTime()-((TFAITailLayoutManager *)self.layoutManager).freshStart>=.28){[link invalidate];self.fadeLink=nil;((TFAITailLayoutManager *)self.layoutManager).freshRange=NSMakeRange(0,0);}}
 - (void)didMoveToWindow{[super didMoveToWindow];if(!self.window){[self.fadeLink invalidate];self.fadeLink=nil;((TFAITailLayoutManager *)self.layoutManager).freshRange=NSMakeRange(0,0);}}
